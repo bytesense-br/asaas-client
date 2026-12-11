@@ -25,7 +25,7 @@ histórico uma da outra.
 
 | Projeto | Caminho | Versão fixada | Disponível | Usa |
 |---|---|---|---|---|
-| Morux | `C:\Projeto Morux\web` | v0.5.0 | v0.7.0 | cobrança avulsa (PIX + boleto), subcontas, split, webhook, assinatura da mensalidade, nota fiscal |
+| Morux | `C:\projetos\Projeto Morux\web` | **v0.7.0** | v0.7.0 | cobrança avulsa (PIX + boleto), subcontas, split, webhook, assinatura da mensalidade, nota fiscal |
 | Nortis | `C:\Projeto Nortis` | v0.1.0 | v0.7.0 | cobrança PIX, webhook |
 | Vitta | `C:\projeto Vitta\vitta_web` | **v0.6.1** | v0.7.0 | assinaturas recorrentes, cartão |
 
