@@ -8,6 +8,42 @@ decidido e não reescreve o que está de pé.
 Formato: versão, data, o que mudou, **por quê**, e o que o consumidor precisa
 fazer se atualizar.
 
+## 0.7.0 — 2026-12-11
+
+Nota fiscal de serviço (NFS-e). Só acréscimos: nada muda para quem não usa.
+
+- `configurarNotaFiscalDaAssinatura(assinaturaId, cfg)` — liga a emissão
+  automática de nota para as cobranças de uma assinatura (`momento`, por exemplo
+  `ON_PAYMENT_CONFIRMATION`). Cria a configuração ou atualiza a existente, então
+  chamar de novo é seguro.
+- `buscarConfigNotaFiscalDaAssinatura` / `removerNotaFiscalDaAssinatura`.
+- `listarNotasFiscais({ cobrancaId?, status?, clienteId? })`, paginando até o fim.
+- `buscarInformacoesFiscais()` (devolve `null` quando a conta ainda não tem
+  cadastro fiscal — a API responde 404), `opcoesFiscaisMunicipais()`,
+  `listarServicosMunicipais(descricao?)`.
+- `atualizarEnderecoCliente(clienteId, endereco)`.
+
+**Por quê**: o Morux passa a emitir nota da mensalidade que cobra dos
+condomínios (assinatura na conta raiz). Configurar na assinatura, em vez de
+agendar nota por cobrança, deixa a emissão com o Asaas: nenhuma cobrança fica
+sem nota porque um cron falhou.
+
+**Conferido em sandbox (2026-12-11)**: criar, atualizar (segunda chamada vira
+`PUT`), ler e remover a configuração da assinatura funcionam mesmo sem cadastro
+fiscal na conta. A configuração é **recusada** se o cliente não tiver endereço
+completo — e CEP genérico de cidade (ex.: 75110-000) não basta, porque não
+resolve o município: precisa de CEP de rua, logradouro, número e bairro. A
+resposta da configuração chama o momento de `invoiceCreationPeriod`, embora o
+pedido use `effectiveDatePeriod`. A lista de serviços municipais responde 400
+quando a prefeitura não tem lista; aí vai o código do serviço.
+
+**Não conferido**: emissão real de nota (exige cadastro fiscal com certificado
+na conta) e os eventos de webhook `INVOICE_*`.
+
+**Ao atualizar**: nada a fazer. Quem vem da v0.5.0 leva junto as correções da
+v0.6.x (paginação de `listarCobrancasDaAssinatura`, timeout de 30s,
+`criarOuBuscarCliente` normalizando o documento).
+
 ## 0.6.1 — 2026-08-12
 
 - `listarCobrancasDaAssinatura` avança o `offset` pelo tamanho da página

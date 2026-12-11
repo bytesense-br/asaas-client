@@ -231,6 +231,93 @@ export type AsaasSubconta = {
   apiKey: string;
 };
 
+
+// ---------------------------------------------------------------------------
+// Nota fiscal de serviço (NFS-e) — v0.7.0
+// Ref: https://docs.asaas.com/docs/notas-fiscais
+// ---------------------------------------------------------------------------
+
+/** Impostos da nota. A API lê campo omitido como padrão (em geral nulo), não como "manter". */
+export type AsaasImpostosNota = {
+  retainIss: boolean;
+  iss: number;
+  pis: number;
+  cofins: number;
+  csll: number;
+  inss: number;
+  ir: number;
+  /** Obrigatório para quem não é do Simples Nacional. */
+  pisCofinsTaxStatus?: string;
+  nbsCode?: string;
+};
+
+/** Quando o Asaas emite a nota de cada cobrança da assinatura. */
+export type AsaasMomentoNota =
+  | "ON_PAYMENT_CONFIRMATION"
+  | "ON_PAYMENT_DUE_DATE"
+  | "BEFORE_PAYMENT_DUE_DATE"
+  | "ON_DUE_DATE_MONTH"
+  | "ON_NEXT_MONTH";
+
+export type AsaasEndereco = {
+  /** CEP de rua (8 dígitos). CEP genérico de cidade não resolve o município e a nota é recusada. */
+  cep: string;
+  logradouro: string;
+  numero: string;
+  bairro: string;
+  complemento?: string;
+};
+
+export type AsaasConfigNotaAssinatura = {
+  /** Id da lista de serviços da prefeitura, quando ela tem lista (`listarServicosMunicipais`). */
+  servicoMunicipalId?: string;
+  /** Código do serviço quando a prefeitura não tem lista (ou Portal Nacional). Ex.: "1.05". */
+  servicoMunicipalCodigo?: string;
+  servicoMunicipalNome?: string;
+  momento: AsaasMomentoNota;
+  /** Só com `BEFORE_PAYMENT_DUE_DATE`: 5, 10, 15, 30 ou 60. */
+  diasAntesDoVencimento?: 5 | 10 | 15 | 30 | 60;
+  /** Com `ON_NEXT_MONTH`, emite só para cobrança paga. */
+  somenteRecebidas?: boolean;
+  deducoes?: number;
+  observacoes?: string;
+  impostos: AsaasImpostosNota;
+};
+
+export type AsaasNotaStatus =
+  | "SCHEDULED"
+  | "AUTHORIZED"
+  | "PROCESSING_CANCELLATION"
+  | "CANCELED"
+  | "CANCELLATION_DENIED"
+  | "ERROR";
+
+export type AsaasNotaFiscal = {
+  id: string;
+  status: AsaasNotaStatus;
+  statusDescription?: string | null;
+  customer: string;
+  payment?: string | null;
+  number?: string | null;
+  validationCode?: string | null;
+  pdfUrl?: string | null;
+  xmlUrl?: string | null;
+  value: number;
+  effectiveDate: string;
+  serviceDescription?: string | null;
+  externalReference?: string | null;
+};
+
+export type AsaasOpcoesMunicipais = {
+  authenticationType: "CERTIFICATE" | "TOKEN" | "USER_AND_PASSWORD";
+  supportsCancellation: boolean;
+  usesSpecialTaxRegimes: boolean;
+  usesServiceListItem: boolean;
+  specialTaxRegimesList?: { label: string; value: string }[];
+  municipalInscriptionHelp?: string | null;
+  municipalServiceCodeHelp?: string | null;
+};
+
 export function criarClienteAsaas(config: AsaasConfig) {
   const baseUrl = config.baseUrl ?? "https://sandbox.asaas.com/api/v3";
   const timeoutMs = config.timeoutMs ?? 30_000;
@@ -268,6 +355,18 @@ export function criarClienteAsaas(config: AsaasConfig) {
     if (res.status === 204 || res.headers.get("content-length") === "0") return {};
     return res.json();
   }
+
+  /** GET que devolve `null` no 404 (recurso ainda não configurado). */
+  async function getOuNulo(path: string): Promise<Record<string, unknown> | null> {
+    try {
+      return (await asaasRequest("GET", path)) as Record<string, unknown>;
+    } catch (e) {
+      if (e instanceof Error && / → 404:/.test(e.message)) return null;
+      throw e;
+    }
+  }
+
+  const buscarConfigNota = (assinaturaId: string) => getOuNulo(`/subscriptions/${assinaturaId}/invoiceSettings`);
 
   const aceitaPix = (forma: AsaasBillingType) => forma === "PIX" || forma === "UNDEFINED";
   const aceitaBoleto = (forma: AsaasBillingType) => forma === "BOLETO" || forma === "UNDEFINED";
@@ -342,6 +441,23 @@ export function criarClienteAsaas(config: AsaasConfig) {
         notificationDisabled: false,
       });
       return cliente.id as string;
+    },
+
+    /**
+     * Grava o endereço do cliente. A emissão de nota fiscal recusa cliente sem
+     * endereço completo ("Endereço do cliente incompleto") — conferido em
+     * sandbox: precisa de CEP de rua, logradouro, número e bairro.
+     * Ref: https://docs.asaas.com/reference/atualizar-cliente-existente
+     */
+    async atualizarEnderecoCliente(clienteId: string, endereco: AsaasEndereco): Promise<{ cidade: string | null; uf: string | null }> {
+      const r = await asaasRequest("PUT", `/customers/${clienteId}`, {
+        postalCode: endereco.cep.replace(/\D/g, ""),
+        address: endereco.logradouro,
+        addressNumber: endereco.numero,
+        province: endereco.bairro,
+        complement: endereco.complemento,
+      });
+      return { cidade: (r.cityName as string) ?? null, uf: (r.state as string) ?? null };
     },
 
     /**
@@ -664,6 +780,88 @@ export function criarClienteAsaas(config: AsaasConfig) {
       // `asaasRequest` já estourou se não foi 2xx. Chegar aqui com corpo vazio
       // (204) significa removida — só um `deleted: false` explícito desmente.
       return { deleted: r.deleted !== false, id: (r.id as string) ?? assinaturaId };
+    },
+
+    // ------------------------------------------------------------------
+    // Nota fiscal (v0.7.0)
+    // ------------------------------------------------------------------
+
+    /**
+     * Configuração fiscal da conta (inscrição municipal, regime, certificado),
+     * ou `null` quando ainda não foi cadastrada — a API responde 404 nesse caso.
+     * O cadastro em si fica no painel do Asaas: envolve certificado digital e
+     * senha da prefeitura, que não devem passar pelo produto.
+     */
+    buscarInformacoesFiscais: () => getOuNulo("/fiscalInfo"),
+
+    /** O que a prefeitura da conta exige para emitir (tipo de autenticação, regimes, lista de serviços). */
+    async opcoesFiscaisMunicipais(): Promise<AsaasOpcoesMunicipais> {
+      return (await asaasRequest("GET", "/fiscalInfo/municipalOptions")) as AsaasOpcoesMunicipais;
+    },
+
+    /**
+     * Serviços da lista da prefeitura (o `id` vai em `servicoMunicipalId`). Prefeitura
+     * sem lista, ou conta no Portal Nacional, responde 400: aí se usa o código.
+     */
+    async listarServicosMunicipais(descricao?: string): Promise<{ id: string; description: string; issTax: number }[]> {
+      const filtro = descricao ? `&description=${encodeURIComponent(descricao)}` : "";
+      const r = await asaasRequest("GET", `/fiscalInfo/services?limit=100${filtro}`);
+      return (r.data ?? []) as { id: string; description: string; issTax: number }[];
+    },
+
+    /**
+     * Liga a emissão automática de nota para todas as cobranças da assinatura.
+     * Cria a configuração e, se ela já existir, atualiza — chamar de novo é seguro.
+     * Ref: https://docs.asaas.com/reference/criar-configuracao-para-emissao-de-notas-fiscais
+     */
+    async configurarNotaFiscalDaAssinatura(
+      assinaturaId: string,
+      cfg: AsaasConfigNotaAssinatura
+    ): Promise<Record<string, unknown>> {
+      const corpo: Record<string, unknown> = {
+        municipalServiceId: cfg.servicoMunicipalId,
+        municipalServiceCode: cfg.servicoMunicipalId ? undefined : cfg.servicoMunicipalCodigo,
+        municipalServiceName: cfg.servicoMunicipalNome,
+        effectiveDatePeriod: cfg.momento,
+        daysBeforeDueDate: cfg.diasAntesDoVencimento,
+        receivedOnly: cfg.somenteRecebidas,
+        deductions: cfg.deducoes ?? 0,
+        observations: cfg.observacoes,
+        taxes: cfg.impostos,
+      };
+      const caminho = `/subscriptions/${assinaturaId}/invoiceSettings`;
+      const atual = await buscarConfigNota(assinaturaId);
+      return (await asaasRequest(atual ? "PUT" : "POST", caminho, corpo)) as Record<string, unknown>;
+    },
+
+    /** Configuração de nota da assinatura, ou `null` se não houver. */
+    buscarConfigNotaFiscalDaAssinatura: buscarConfigNota,
+
+    /** Desliga a emissão automática da assinatura (notas já emitidas não mudam). */
+    async removerNotaFiscalDaAssinatura(assinaturaId: string): Promise<void> {
+      await asaasRequest("DELETE", `/subscriptions/${assinaturaId}/invoiceSettings`);
+    },
+
+    /**
+     * Notas fiscais, com paginação até o fim. Filtre por cobrança para achar a
+     * nota de uma mensalidade. Nota só vale como emitida em `AUTHORIZED` —
+     * `SCHEDULED` é apenas agendada.
+     * Ref: https://docs.asaas.com/reference/listar-notas-fiscais
+     */
+    async listarNotasFiscais(filtro: { cobrancaId?: string; status?: AsaasNotaStatus; clienteId?: string } = {}): Promise<AsaasNotaFiscal[]> {
+      const q = [
+        filtro.cobrancaId ? `payment=${encodeURIComponent(filtro.cobrancaId)}` : "",
+        filtro.status ? `status=${filtro.status}` : "",
+        filtro.clienteId ? `customer=${encodeURIComponent(filtro.clienteId)}` : "",
+      ].filter(Boolean).join("&");
+      const notas: AsaasNotaFiscal[] = [];
+      for (let offset = 0; ; ) {
+        const r = await asaasRequest("GET", `/invoices?limit=100&offset=${offset}${q ? `&${q}` : ""}`);
+        const pagina = (r.data ?? []) as AsaasNotaFiscal[];
+        notas.push(...pagina);
+        offset += pagina.length;
+        if (r.hasMore !== true || pagina.length === 0) return notas;
+      }
     },
   };
 }
